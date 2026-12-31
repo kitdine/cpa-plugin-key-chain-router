@@ -26,16 +26,22 @@ async function runDiag() {
     let healthText = state;
     if (health.probe_in_flight) healthText += ' · probe 进行中';
     else if (Number(health.retry_in_ms || 0) > 0) healthText += ' · ' + Number(health.retry_in_ms) + 'ms 后探测';
-    const routeText = c.effective ? '✓ 当前首选' : (c.selectable ? '可选' : '跳过');
+    const unknownEligibility = !c.cpa_runtime_known || !c.cpa_model_known || !c.cpa_status;
+    const routeText = c.effective ? (unknownEligibility ? '预测首选（资格待核实）' : '✓ 当前首选') : (c.selectable ? (unknownEligibility ? '资格待核实' : '可选') : '跳过');
     const cpaPriority = c.cpa_priority_known ? String(c.cpa_priority) : '未知';
     let cpaState = c.cpa_status || (c.cpa_runtime_known ? 'unknown' : 'runtime 未暴露');
-    if (c.cpa_unavailable) cpaState += ' · unavailable';
+    if (c.cpa_disabled) cpaState += ' · 凭据已禁用';
+    else if (c.cpa_unavailable) cpaState += ' · unavailable';
+    if (c.cpa_model_known) cpaState += c.cpa_model_registered ? ' · 模型已注册' : ' · 模型未注册';
+    else cpaState += ' · 模型资格未知';
     h += '<tr><td>' + c.order + '</td><td>' + esc(c.name) + '</td><td>' + esc(c.provider) + '</td>' +
       (f.priority ? '<td>' + esc(c.priority) + '</td>' : '') + '<td>' + esc(cpaPriority) + '</td>' +
       (f.weight ? '<td>' + esc(c.weight) + '</td>' : '') +
       '<td class="mono" style="max-width:190px;word-break:break-all">' + esc(c.auth_id || '-') + '</td>' +
       '<td class="mono">' + esc(c.execution_model || '-') + (c.credential_prefix ? '<div class="muted small">prefix: ' + esc(c.credential_prefix) + '</div>' : '') + '</td>' +
       '<td>' + esc(cpaState) + '</td><td>' + esc(healthText) + '</td><td>' + esc(routeText) + '</td></tr>';
+    const unavailableReasons = c.cpa_unavailable_reasons || [];
+    if (unavailableReasons.length) h += '<tr><td></td><td colspan="10" class="small red">' + esc(unavailableReasons.join('；')) + '</td></tr>';
     if (c.identity_error || c.scope_note) {
       h += '<tr><td></td><td colspan="10" class="small ' + (c.identity_error ? 'red' : 'muted') + '">' +
         esc(c.identity_error || c.scope_note) + '</td></tr>';

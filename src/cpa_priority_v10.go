@@ -11,6 +11,7 @@ type cpaCredentialDiagnosticV10 struct {
 	PriorityKnown bool
 	Status        string
 	Unavailable   bool
+	Disabled      bool
 	RuntimeKnown  bool
 	Source        string
 }
@@ -42,7 +43,7 @@ func candidateCPADiagnosticV10(c *PolicyCandidate) cpaCredentialDiagnosticV10 {
 				if matched != nil {
 					return cpaCredentialDiagnosticV10{
 						Priority: matched.Priority, PriorityKnown: true,
-						Status: matched.Status, Unavailable: matched.Unavailable,
+						Status: matched.Status, Unavailable: matched.Unavailable, Disabled: matched.Disabled || strings.EqualFold(matched.Status, "disabled"),
 						RuntimeKnown: true, Source: "host.auth.list",
 					}
 				}

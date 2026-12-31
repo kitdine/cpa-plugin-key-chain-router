@@ -142,7 +142,7 @@ func handleExecuteV4(raw []byte, streaming bool) ([]byte, error) {
 	resp, event, err := runNonStreamPolicyV4(trace, p, rule, ranked, source, model, body, headers, query, alt, callbackID, started)
 	observeV4(event, callbackID)
 	if err != nil {
-		return errorEnvelope("executor_error", err.Error()), nil
+		return executorErrorEnvelopeV4(err), nil
 	}
 	if obsV4().ResponseHeaders {
 		if resp.Headers == nil {
@@ -162,6 +162,11 @@ func findPolicyRuleV4(fp, model string) (*Policy, *PolicyRule) {
 	if p == nil || !p.Enabled {
 		return nil, nil
 	}
+	return p, matchingRuleV4(p, model)
+}
+
+func matchingRuleV4(p *Policy, model string) *PolicyRule {
+	if p == nil || !p.Enabled { return nil }
 	var best *PolicyRule
 	bestScore := -1
 	for i, r := range p.Rules {
@@ -178,7 +183,7 @@ func findPolicyRuleV4(fp, model string) (*Policy, *PolicyRule) {
 			best = r
 		}
 	}
-	return p, cloneRuleV4(best)
+	return cloneRuleV4(best)
 }
 
 func ruleMatchScoreV4(r *PolicyRule, model string) int {
@@ -235,6 +240,10 @@ func enabledV4Candidates(r *PolicyRule) []*PolicyCandidate {
 }
 
 func rankCandidatesV4(p *Policy, r *PolicyRule, headers http.Header, meta map[string]any) []*PolicyCandidate {
+	return rankCandidatesWithPreviewV4(p, r, headers, meta, false)
+}
+
+func rankCandidatesWithPreviewV4(p *Policy, r *PolicyRule, headers http.Header, meta map[string]any, preview bool) []*PolicyCandidate {
 	if p != nil {
 		normalizeClientAffinityV1(p)
 	}
@@ -247,12 +256,12 @@ func rankCandidatesV4(p *Policy, r *PolicyRule, headers http.Header, meta map[st
 	case strategyRoundRobin:
 		v4Runtime.Lock()
 		n := v4Runtime.rr[key]
-		v4Runtime.rr[key] = n + 1
+		if !preview { v4Runtime.rr[key] = n + 1 }
 		v4Runtime.Unlock()
 		start := int(n % uint64(len(cs)))
 		return append(append([]*PolicyCandidate{}, cs[start:]...), cs[:start]...)
 	case strategyWeightedRR:
-		first := smoothPickV4(key, cs)
+		first := smoothPickWithPreviewV4(key, cs, preview)
 		return weightedRemainderV4(first, cs)
 	case strategyPriorityWeighted:
 		sort.SliceStable(cs, func(i, j int) bool {
@@ -268,7 +277,7 @@ func rankCandidatesV4(p *Policy, r *PolicyRule, headers http.Header, meta map[st
 				group = append(group, c)
 			}
 		}
-		first := smoothPickV4(key+":"+strconv.Itoa(top), group)
+		first := smoothPickWithPreviewV4(key+":"+strconv.Itoa(top), group, preview)
 		return priorityRemainderV4(first, cs)
 	case strategySticky:
 		sticky := stickyKeyV4(r, headers, meta)
@@ -288,13 +297,21 @@ func rankCandidatesV4(p *Policy, r *PolicyRule, headers http.Header, meta map[st
 }
 
 func smoothPickV4(key string, cs []*PolicyCandidate) *PolicyCandidate {
+	return smoothPickWithPreviewV4(key, cs, false)
+}
+
+func smoothPickWithPreviewV4(key string, cs []*PolicyCandidate, preview bool) *PolicyCandidate {
 	if len(cs) == 0 {
 		return nil
 	}
 	v4Runtime.Lock()
 	defer v4Runtime.Unlock()
 	cur := v4Runtime.smooth[key]
-	if cur == nil {
+	if preview {
+		copyOfWeights := make(map[string]int, len(cur))
+		for id, weight := range cur { copyOfWeights[id] = weight }
+		cur = copyOfWeights
+	} else if cur == nil {
 		cur = map[string]int{}
 		v4Runtime.smooth[key] = cur
 	}

@@ -149,6 +149,8 @@ UI 会按 Strategy 隐藏无意义字段：
 
 候选全部耗尽后也可选择直接失败或转 `cpa-default`。
 
+当 KCR 已接管且规则要求直接失败，如果未执行任何候选，或全部实际尝试均被 CPA 明确拒绝于凭据选择阶段（未领取 execution ticket），返回结构化、请求级 HTTP 503；不把该结果归因为某个上游凭据，也不改变既有重试、明确 Stop 或 CPA Default 行为。所有候选均处于已知冷却期且尚无执行尝试时，可携带到最早恢复探测时间的 `Retry-After` 提示；恢复探测不代表成功，探测已在途或时间未知时不伪造该提示。旧 host 若不识别结构化流错误字段，则只能保留错误文本。已开始的流或无法证明未发送的上游错误不会被重新标记为安全的零执行失败。
+
 `max_attempts=0` 表示自动按候选数量决定。
 
 ## Sticky 路由
@@ -191,6 +193,9 @@ KCR_BYPASS_CPA_DEFAULT   已配置 Policy，但 Rule 未命中或 Rule 明确为
 - 移动端展开详情会补齐桌面表格折叠掉的字段。
 
 选择原因基于**请求实际执行时的 Rule 快照**生成，不会因为请求执行过程中 Policy 被编辑而被事后改写。
+
+- `selection_reasons` 与实际尝试一一对应；`terminal_skip_reasons` 独立记录最后选取阶段被跳过的候选（包括 0 次尝试），不会制造虚假的 Attempt。历史 SQLite 自动增加可空字段，旧数据不补造。
+- 规则诊断通过精确 live Auth.ID 核对 CPA 凭据停用/不可用状态，并在 host 支持 `host.auth.models` 时检查实际注册的 execution model。诊断区分 KCR 开关、CPA 凭据状态、模型注册和 circuit 健康；旧 host 或未能唯一匹配时显示未知，不伪装成可用。该只读快照不接管 CPA 的最终执行资格，不改动凭据或路由配置。
 
 ## SQLite 持久化
 

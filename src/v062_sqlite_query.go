@@ -250,7 +250,7 @@ func querySQLiteEventsV62(db *sql.DB, q url.Values, obs ObservabilityConfig) (ma
     queryArgs = append(queryArgs, limit)
     rows, err := tx.Query(`SELECT
         COALESCE(trace_id,''), COALESCE(at,''), COALESCE(decision,''), COALESCE(reason,''),
-        COALESCE(selection_reasons,''), COALESCE(policy_name,''), COALESCE(key_fingerprint,''), COALESCE(key_hint,''),
+        COALESCE(selection_reasons,''), COALESCE(terminal_skip_reasons,''), COALESCE(policy_name,''), COALESCE(key_fingerprint,''), COALESCE(key_hint,''),
         COALESCE(rule_id,''), COALESCE(rule_name,''), COALESCE(strategy,''), COALESCE(model,''), COALESCE(stream,0),
         COALESCE(final_resource,''), COALESCE(provider,''), COALESCE(auth_index,''), COALESCE(status,0),
         COALESCE(duration_ms,0), COALESCE(success,0), COALESCE(error,'')
@@ -265,9 +265,9 @@ func querySQLiteEventsV62(db *sql.DB, q url.Values, obs ObservabilityConfig) (ma
     index := map[string]int{}
     for rows.Next() {
         var ev RoutingEvent
-        var reasonsJSON string
+        var reasonsJSON, terminalJSON string
         var stream, ok int
-        if err := rows.Scan(&ev.TraceID, &ev.At, &ev.Decision, &ev.Reason, &reasonsJSON,
+        if err := rows.Scan(&ev.TraceID, &ev.At, &ev.Decision, &ev.Reason, &reasonsJSON, &terminalJSON,
             &ev.PolicyName, &ev.KeyFingerprint, &ev.KeyHint, &ev.RuleID, &ev.RuleName, &ev.Strategy,
             &ev.Model, &stream, &ev.Final, &ev.Provider, &ev.AuthIndex, &ev.Status, &ev.DurationMs, &ok, &ev.Error); err != nil {
             return nil, err
@@ -276,6 +276,9 @@ func querySQLiteEventsV62(db *sql.DB, q url.Values, obs ObservabilityConfig) (ma
         ev.Success = ok != 0
         if reasonsJSON != "" {
             _ = json.Unmarshal([]byte(reasonsJSON), &ev.SelectionReasons)
+        }
+        if terminalJSON != "" {
+            _ = json.Unmarshal([]byte(terminalJSON), &ev.TerminalSkipReasons)
         }
         index[ev.TraceID] = len(events)
         traceIDs = append(traceIDs, ev.TraceID)
@@ -396,7 +399,7 @@ func sqliteWhereV62(q url.Values) (string, []any) {
     case "error": clauses = append(clauses, `(success = 0 OR COALESCE(status,0) = 0)`)
     }
     if v := strings.ToLower(strings.TrimSpace(q.Get("q"))); v != "" {
-        clauses = append(clauses, `(instr(lower(COALESCE(trace_id,'') || char(10) || COALESCE(decision,'') || char(10) || COALESCE(reason,'') || char(10) || COALESCE(selection_reasons,'') || char(10) || COALESCE(policy_name,'') || char(10) || COALESCE(key_hint,'') || char(10) || COALESCE(rule_id,'') || char(10) || COALESCE(rule_name,'') || char(10) || COALESCE(strategy,'') || char(10) || COALESCE(model,'') || char(10) || COALESCE(final_resource,'') || char(10) || COALESCE(provider,'') || char(10) || COALESCE(auth_index,'') || char(10) || COALESCE(error,'')), ?) > 0 OR EXISTS (SELECT 1 FROM routing_attempts a WHERE a.trace_id=routing_events.trace_id AND instr(lower(COALESCE(a.candidate,'') || char(10) || COALESCE(a.provider,'') || char(10) || COALESCE(a.auth_index,'') || char(10) || COALESCE(a.model,'') || char(10) || COALESCE(a.error,'')), ?) > 0))`)
+        clauses = append(clauses, `(instr(lower(COALESCE(trace_id,'') || char(10) || COALESCE(decision,'') || char(10) || COALESCE(reason,'') || char(10) || COALESCE(selection_reasons,'') || char(10) || COALESCE(terminal_skip_reasons,'') || char(10) || COALESCE(policy_name,'') || char(10) || COALESCE(key_hint,'') || char(10) || COALESCE(rule_id,'') || char(10) || COALESCE(rule_name,'') || char(10) || COALESCE(strategy,'') || char(10) || COALESCE(model,'') || char(10) || COALESCE(final_resource,'') || char(10) || COALESCE(provider,'') || char(10) || COALESCE(auth_index,'') || char(10) || COALESCE(error,'')), ?) > 0 OR EXISTS (SELECT 1 FROM routing_attempts a WHERE a.trace_id=routing_events.trace_id AND instr(lower(COALESCE(a.candidate,'') || char(10) || COALESCE(a.provider,'') || char(10) || COALESCE(a.auth_index,'') || char(10) || COALESCE(a.model,'') || char(10) || COALESCE(a.error,'')), ?) > 0))`)
         args = append(args, v, v)
     }
     return " WHERE " + strings.Join(clauses, " AND "), args

@@ -252,6 +252,10 @@ func eventSearchTextV6(ev RoutingEvent) string {
 		b.WriteString(s)
 		b.WriteByte('\n')
 	}
+	for _, s := range ev.TerminalSkipReasons {
+		b.WriteString(s)
+		b.WriteByte('\n')
+	}
 	for _, a := range ev.Attempts {
 		b.WriteString(a.Candidate)
 		b.WriteByte('\n')

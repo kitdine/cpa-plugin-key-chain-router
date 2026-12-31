@@ -89,6 +89,7 @@ const (
 	methodManagementHandle      = "management.handle"
 
 	methodHostAuthList           = "host.auth.list"
+	methodHostAuthModels         = "host.auth.models"
 	methodHostModelExecute       = "host.model.execute"
 	methodHostModelExecuteStream = "host.model.execute_stream"
 	methodHostModelStreamRead    = "host.model.stream_read"
@@ -108,6 +109,7 @@ type envelopeError struct {
 	Code       string `json:"code"`
 	Message    string `json:"message"`
 	HTTPStatus int    `json:"http_status,omitempty"`
+	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
 }
 
 type hostCallbackError struct {
@@ -302,6 +304,7 @@ type hostAuthEntry struct {
 	Status      string `json:"status,omitempty"`
 	Priority    int    `json:"priority,omitempty"`
 	Unavailable bool   `json:"unavailable,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
 	RuntimeOnly bool   `json:"runtime_only,omitempty"`
 	Source      string `json:"source,omitempty"`
 }
@@ -837,6 +840,7 @@ type attemptResult struct {
 	Error      string        `json:"error,omitempty"`
 	Duration   time.Duration `json:"-"`
 	DurationMs int64         `json:"duration_ms"`
+	preDispatchUnavailable bool
 }
 
 type executionTrace struct {
@@ -1407,7 +1411,9 @@ func oauthResourcesOnly() []apiResource {
 		if a.AuthIndex == "" {
 			id = "oauth-id:" + a.ID
 		}
-		out = append(out, apiResource{ID: id, Kind: "OAuth", Provider: p, DisplayName: name, AuthID: a.ID, AuthIndex: a.AuthIndex, Status: a.Status, Unavailable: a.Unavailable})
+		status := a.Status
+		if a.Disabled { status = "disabled" }
+		out = append(out, apiResource{ID: id, Kind: "OAuth", Provider: p, DisplayName: name, AuthID: a.ID, AuthIndex: a.AuthIndex, Status: status, Unavailable: a.Unavailable || a.Disabled})
 	}
 	return out
 }
