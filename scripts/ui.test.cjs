@@ -451,3 +451,47 @@ test('keyboard candidate movement follows the same candidate and chooses an enab
   h.run('toggleCandidate(0,1)');
   assert.deepEqual(focused, ['moved','toggled']);
 });
+
+test('zero-attempt failure shows terminal skipped candidates separately and escapes text', () => {
+  const h = ready();
+  h.context.fixture = {
+    model:'claude-mem-model', success:false, status:503, reason:'candidates_exhausted',
+    attempts:[], terminal_skip_reasons:['候选 A OPEN','候选 <B> 恢复探测进行中'],
+  };
+  const html=h.run('renderEventDetail(fixture)');
+  assert.match(html,/Attempts 0/);
+  assert.match(html,/候选 A OPEN/);
+  assert.match(html,/候选 &lt;B&gt; 恢复探测进行中/);
+  assert.doesNotMatch(html,/<B>/);
+  assert.match(html,/没有候选尝试记录/);
+});
+
+test('enabled KCR candidate shows disabled CPA credential without modifying the switch', () => {
+  const h = ready();
+  h.set('SNAP',{policies:[policy()],resources:[{...resources[0],status:'disabled'}]});
+  const before = h.read('EDIT');
+  h.run('renderRules()');
+  assert.match(h.node('rules').innerHTML,/CPA 凭据已禁用/);
+  assert.match(h.node('rules').innerHTML,/aria-checked="true"/);
+  assert.deepEqual(h.read('EDIT'),before);
+});
+
+test('diagnostic displays CPA disabled and model unregistered as separate reasons', async () => {
+  const h=ready();
+  const code = fs.readFileSync(path.join(__dirname,'../src/diag_ui_v10.js'),'utf8');
+  vm.runInContext(code,h.context);
+  h.context.api = async () => ({
+    ok:true,matched:true,decision:'KCR_HANDLED',strategy:'priority-weighted',rule:{name:'diagnostic'},
+    ranked_candidates:[
+      {order:1,name:'A',provider:'codex',cpa_runtime_known:true,cpa_model_known:true,cpa_model_registered:true,cpa_disabled:true,cpa_status:'disabled',selectable:false,cpa_unavailable_reasons:['CPA 凭据已禁用']},
+      {order:2,name:'B',provider:'claude',cpa_runtime_known:true,cpa_model_known:true,cpa_model_registered:false,cpa_status:'active',selectable:false,cpa_unavailable_reasons:['目标模型未在该精确 CPA 凭据上注册']},
+      {order:3,name:'unknown',provider:'codex',cpa_runtime_known:false,cpa_model_known:false,selectable:true,effective:true},
+    ],
+  });
+  await h.run('runDiag()');
+  const html=h.node('diagBody').innerHTML;
+  assert.match(html,/凭据已禁用/);
+  assert.match(html,/模型未注册/);
+  assert.match(html,/预测首选（资格待核实）/);
+  assert.doesNotMatch(html,/✓ 当前首选/);
+});

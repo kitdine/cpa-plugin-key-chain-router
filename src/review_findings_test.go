@@ -93,6 +93,8 @@ func TestEnsureRoutingEventColumnV4IsIdempotent(t *testing.T) {
 	if err := ensureRoutingEventColumnV4(db, "selection_reasons", "TEXT"); err != nil {
 		t.Fatalf("second migration should be a no-op: %v", err)
 	}
+	if err := ensureRoutingEventColumnV4(db, "terminal_skip_reasons", "TEXT"); err != nil { t.Fatal(err) }
+	if err := ensureRoutingEventColumnV4(db, "terminal_skip_reasons", "TEXT"); err != nil { t.Fatal(err) }
 	if err := ensureRoutingEventColumnV4(db, "bogus", "TEXT"); err == nil {
 		t.Fatal("unexpected column must be rejected")
 	}
@@ -127,7 +129,7 @@ func TestSQLiteEventQueryUsesConsistentTransaction(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	schema := `
       CREATE TABLE routing_events (
-        trace_id TEXT PRIMARY KEY, at TEXT NOT NULL, decision TEXT, reason TEXT, selection_reasons TEXT,
+        trace_id TEXT PRIMARY KEY, at TEXT NOT NULL, decision TEXT, reason TEXT, selection_reasons TEXT, terminal_skip_reasons TEXT,
         policy_name TEXT, key_fingerprint TEXT, key_hint TEXT, rule_id TEXT, rule_name TEXT, strategy TEXT,
         model TEXT, stream INTEGER, final_resource TEXT, provider TEXT, auth_index TEXT, status INTEGER,
         duration_ms INTEGER, success INTEGER, error TEXT

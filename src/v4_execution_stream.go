@@ -18,6 +18,9 @@ func runStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*PolicyC
 	max := r.Failover.MaxAttempts
 	if max <= 0 { max = len(ranked) }
 	var lastErr error
+	var terminalSkips []candidateSkipV4
+	preDispatchFailures := 0
+	policyStopped := false
 	var activeCandidate *PolicyCandidate
 	activeProbe := false
 	defer func() {
@@ -28,23 +31,24 @@ func runStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*PolicyC
 	}()
 
 	for len(event.Attempts) < max {
-		c, probe, healthSkips := nextHealthyCandidateWithSkipsV4(p, r, ranked, attempted, nextAction, currentPriority)
+		c, probe, healthSkips := nextHealthyCandidateWithDetailsV4(p, r, ranked, attempted, nextAction, currentPriority)
 		nextAction = failNext
-		if c == nil { break }
-		event.healthSkips = append(event.healthSkips, healthSkips)
+		if c == nil { terminalSkips = healthSkips; break }
+		event.healthSkips = append(event.healthSkips, skipReasonStringsV4(healthSkips))
 		activeCandidate, activeProbe = c, probe
 		attempted[c.ID] = true
 		currentPriority = c.Priority
 
 		resp, ar, err := executeCandidateV4(c, source, clientModel, body, headers, query, alt, callbackID, true)
 		if err != nil {
+			if ar.preDispatchUnavailable { preDispatchFailures++ }
 			event.Attempts = append(event.Attempts, ar)
 			lastErr = err
 			recordCandidateExecutionFailureV8(p, r, c, ar.Status, err, nil, probe)
 			clearProbeOwnershipV4(&activeProbe)
 			action := failureActionV4(r.Failover, ar.Status, err)
 			if action == failCPADefault { runCPADefaultStreamV4(event, source, clientModel, body, headers, query, alt, callbackID, outStreamID, started); return }
-			if action == failStop { break }
+			if action == failStop { policyStopped = true; break }
 			nextAction = action
 			continue
 		}
@@ -58,7 +62,7 @@ func runStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*PolicyC
 			clearProbeOwnershipV4(&activeProbe)
 			action := failureActionV4(r.Failover, 0, err)
 			if action == failCPADefault { runCPADefaultStreamV4(event, source, clientModel, body, headers, query, alt, callbackID, outStreamID, started); return }
-			if action == failStop { break }
+			if action == failStop { policyStopped = true; break }
 			nextAction = action
 			continue
 		}
@@ -72,7 +76,7 @@ func runStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*PolicyC
 			clearProbeOwnershipV4(&activeProbe)
 			action := failureActionV4(r.Failover, sr.StatusCode, nil)
 			if action == failCPADefault { runCPADefaultStreamV4(event, source, clientModel, body, headers, query, alt, callbackID, outStreamID, started); return }
-			if action == failStop { break }
+			if action == failStop { policyStopped = true; break }
 			nextAction = action
 			continue
 		}
@@ -83,7 +87,7 @@ func runStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*PolicyC
 			clearProbeOwnershipV4(&activeProbe)
 			action := failureActionV4(r.Failover, 0, lastErr)
 			if action == failCPADefault { runCPADefaultStreamV4(event, source, clientModel, body, headers, query, alt, callbackID, outStreamID, started); return }
-			if action == failStop { break }
+			if action == failStop { policyStopped = true; break }
 			nextAction = action
 			continue
 		}
@@ -154,19 +158,22 @@ func runStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*PolicyC
 				return
 			}
 		}
-		if stopAfterFirstReadFailure { break }
+		if stopAfterFirstReadFailure { policyStopped = true; break }
 	}
 
+	event.TerminalSkipReasons = terminalSkipReasonsV4(p, r, terminalSkips)
 	if r.Failover.Exhausted == failCPADefault {
 		runCPADefaultStreamV4(event, source, clientModel, body, headers, query, alt, callbackID, outStreamID, started)
 		return
 	}
-	if lastErr == nil { lastErr = errors.New("没有可用候选") }
+	if lastErr == nil || (!policyStopped && preDispatchFailures > 0 && preDispatchFailures == len(event.Attempts)) {
+		lastErr = noCandidateErrorV4(&event, ranked, terminalSkips, preDispatchFailures, lastErr)
+	}
 	event.Success = false
 	event.Reason, event.Error = "candidates_exhausted", lastErr.Error()
 	event.DurationMs = time.Since(started).Milliseconds()
 	observeV4(event, callbackID)
-	_ = closeOutputStream(outStreamID, lastErr.Error())
+	_ = closeExecutorOutputV4(outStreamID, lastErr)
 }
 
 func runCPADefaultStreamV4(event RoutingEvent, source, clientModel string, body []byte, headers http.Header, query url.Values, alt, callbackID, outStreamID string, started time.Time) {

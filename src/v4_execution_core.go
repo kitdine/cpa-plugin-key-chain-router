@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -16,17 +15,21 @@ func runNonStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*Poli
 	currentPriority := math.MaxInt
 	nextAction := failNext
 	var lastErr error
+	var terminalSkips []candidateSkipV4
+	preDispatchFailures := 0
+	policyStopped := false
 	max := r.Failover.MaxAttempts
 	if max <= 0 { max = len(ranked) + 1 }
 	for len(event.Attempts) < max {
-		c, probe, healthSkips := nextHealthyCandidateWithSkipsV4(p, r, ranked, attempted, nextAction, currentPriority)
+		c, probe, healthSkips := nextHealthyCandidateWithDetailsV4(p, r, ranked, attempted, nextAction, currentPriority)
 		nextAction = failNext
-		if c == nil { break }
-		event.healthSkips = append(event.healthSkips, healthSkips)
+		if c == nil { terminalSkips = healthSkips; break }
+		event.healthSkips = append(event.healthSkips, skipReasonStringsV4(healthSkips))
 		attempted[c.ID] = true
 		currentPriority = c.Priority
 		resp, ar, err := executeCandidateV4(c, source, clientModel, body, headers, query, alt, callbackID, false)
 		event.Attempts = append(event.Attempts, ar)
+		if ar.preDispatchUnavailable { preDispatchFailures++ }
 		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 400 {
 			recordCandidateSuccessV4(p, r, c, probe)
 			event.Final, event.Provider, event.AuthIndex = c.Name, c.Provider, c.AuthIndex
@@ -38,11 +41,14 @@ func runNonStreamPolicyV4(trace string, p *Policy, r *PolicyRule, ranked []*Poli
 		recordCandidateExecutionFailureV8(p, r, c, ar.Status, err, resp.Headers, probe)
 		action := failureActionV4(r.Failover, ar.Status, err)
 		if action == failCPADefault { return executeCPADefaultV4(event, source, clientModel, body, headers, query, alt, callbackID, started) }
-		if action == failStop { break }
+		if action == failStop { policyStopped = true; break }
 		nextAction = action
 	}
+	event.TerminalSkipReasons = terminalSkipReasonsV4(p, r, terminalSkips)
 	if r.Failover.Exhausted == failCPADefault { return executeCPADefaultV4(event, source, clientModel, body, headers, query, alt, callbackID, started) }
-	if lastErr == nil { lastErr = errors.New("没有可用候选") }
+	if lastErr == nil || (!policyStopped && preDispatchFailures > 0 && preDispatchFailures == len(event.Attempts)) {
+		lastErr = noCandidateErrorV4(&event, ranked, terminalSkips, preDispatchFailures, lastErr)
+	}
 	event.Success = false
 	event.DurationMs = time.Since(started).Milliseconds()
 	event.Reason = "candidates_exhausted"
@@ -99,6 +105,7 @@ func executeCandidateV4(c *PolicyCandidate, source, clientModel string, body []b
 	claimed := finishExecutionTicket(ticket)
 	ar := attemptResult{Candidate: c.Name, Provider: c.Provider, AuthIndex: c.AuthIndex, Model: model, Duration: time.Since(started)}
 	ar.DurationMs = ar.Duration.Milliseconds()
+	ar.preDispatchUnavailable = ticket != "" && !claimed && isNativeExactPinSelectionError(err)
 	if ticket != "" && !claimed && !isNativeExactPinSelectionError(err) {
 		if stream && len(raw) > 0 {
 			var leaked hostModelStreamResponse

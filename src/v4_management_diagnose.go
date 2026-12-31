@@ -19,25 +19,29 @@ func diagnosePolicyV4(fp, model string) map[string]any {
 	st := V4State{Policies: map[string]*Policy{fp: p}}
 	rebindPoliciesV4(&st, resources)
 	p = st.Policies[fp]
-	_, rule := findPolicyRuleV4(fp, model)
+	rule := matchingRuleV4(p, model)
 	if rule == nil {
 		return map[string]any{"ok": true, "policy": p, "model": model, "matched": false, "decision": decisionBypass, "note": "该模型没有命中任何 Rule，将由 CPA 默认路由处理"}
 	}
-	ranked := rankCandidatesV4(p, rule, http.Header{}, map[string]any{})
+	ranked := rankCandidatesWithPreviewV4(p, rule, http.Header{}, map[string]any{}, true)
 	items := []map[string]any{}
 	now := time.Now()
 	effectiveFound := false
 	knownPriorities := map[int]struct{}{}
 	unscopedCandidate := false
+	modelInventory := diagnosticAuthModelsV4()
 	for i, c := range ranked {
-		selectable := candidateWouldBeSelectableV4(p, rule, c, now)
+		healthSelectable := candidateWouldBeSelectableV4(p, rule, c, now)
+		execModel, prefix := candidateScopedModelV10(c, model)
+		liveID, identityErr := liveIDForCandidateV10(c)
+		cpa := candidateCPADiagnosticV10(c)
+		modelKnown, modelRegistered := diagnosticModelRegistrationV4(modelInventory, c.Provider, liveID, execModel)
+		cpaReasons := candidateDiagnosticReasonsV4(cpa, identityErr != nil || liveID == "", modelKnown, modelRegistered)
+		selectable := healthSelectable && len(cpaReasons) == 0
 		effective := selectable && !effectiveFound
 		if effective {
 			effectiveFound = true
 		}
-		execModel, prefix := candidateScopedModelV10(c, model)
-		liveID, identityErr := liveIDForCandidateV10(c)
-		cpa := candidateCPADiagnosticV10(c)
 		item := map[string]any{
 			"order": i + 1, "name": c.Name, "provider": c.Provider,
 			"auth_id": liveID, "auth_index": c.AuthIndex,
@@ -50,6 +54,11 @@ func diagnosePolicyV4(fp, model string) map[string]any {
 			"cpa_runtime_known": cpa.RuntimeKnown,
 			"cpa_status": cpa.Status,
 			"cpa_unavailable": cpa.Unavailable,
+			"cpa_disabled": cpa.Disabled,
+			"cpa_model_known": modelKnown,
+			"cpa_model_registered": modelRegistered,
+			"cpa_unavailable_reasons": cpaReasons,
+			"health_selectable": healthSelectable,
 			"cpa_diagnostic_source": cpa.Source,
 		}
 		if cpa.PriorityKnown {
@@ -73,7 +82,7 @@ func diagnosePolicyV4(fp, model string) map[string]any {
 		"ok": true, "policy": p, "model": model, "matched": true,
 		"rule": rule, "strategy": rule.Strategy, "ranked_candidates": items,
 		"decision": decision, "curl": buildDiagnosticCurlV4(p, model),
-		"priority_note": "KCR Priority 仅决定 Rule 内顺序；CPA credential priority/cooldown 会在 scheduler 之前参与 eligibility 过滤。",
+		"priority_note": "KCR Priority 仅决定 Rule 内顺序；CPA 凭据状态、模型注册是只读诊断快照，最终执行资格仍由 CPA 判定。未知状态不等于可用。",
 	}
 	if len(knownPriorities) > 1 {
 		values := make([]int, 0, len(knownPriorities))

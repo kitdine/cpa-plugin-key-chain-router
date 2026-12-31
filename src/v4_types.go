@@ -109,6 +109,7 @@ type RoutingEvent struct {
 	Decision         string          `json:"decision"`
 	Reason           string          `json:"reason,omitempty"`
 	SelectionReasons []string        `json:"selection_reasons,omitempty"`
+	TerminalSkipReasons []string     `json:"terminal_skip_reasons,omitempty"`
 	PolicyName       string          `json:"policy_name,omitempty"`
 	KeyFingerprint   string          `json:"key_fingerprint,omitempty"`
 	KeyHint          string          `json:"key_hint,omitempty"`

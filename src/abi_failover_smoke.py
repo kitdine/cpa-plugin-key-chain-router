@@ -40,7 +40,9 @@ allocations = []
 attempts = {}
 emitted = []
 closed = {}
+closed_details = {}
 reads = {}
+diagnostic_mode = False
 
 def envelope(result):
     return json.dumps({"ok": True, "result": result}).encode()
@@ -92,10 +94,19 @@ def host_call(ctx, method, req, n, out):
     payload = json.loads(raw)
     if name == "host.auth.list":
         write_buffer(out, envelope({"files": [
-            {"id": AUTH_A, "auth_index": "index-a", "provider": "codex", "status": "active", "name": "a.json"},
+            {"id": AUTH_A, "auth_index": "index-a", "provider": "codex", "status": "active", "disabled": diagnostic_mode, "name": "a.json"},
             {"id": AUTH_B, "auth_index": "index-b", "provider": "gemini", "status": "active", "name": "b.json"},
         ]}))
         return 0
+    if name == "host.auth.models":
+        if diagnostic_mode:
+            write_buffer(out, envelope({"credentials": [
+                {"id": AUTH_A, "provider": "codex", "auth_index": "index-a", "models": ["gpt-diagnose"]},
+                {"id": AUTH_B, "provider": "gemini", "auth_index": "index-b", "models": ["other-model"]},
+            ]}))
+            return 0
+        write_buffer(out, host_error("unsupported host method " + name, 500))
+        return 1
     if name == "host.auth.get":
         write_buffer(out, envelope({"auth_index": payload.get("auth_index", ""), "json": {"prefix": ""}}))
         return 0
@@ -108,6 +119,9 @@ def host_call(ctx, method, req, n, out):
         provider = payload["forced_provider"]
         assert (auth, provider) in ((AUTH_A, "codex"), (AUTH_B, "gemini")), payload
         attempts.setdefault(model, []).append(auth)
+        if model == "gpt-all-unavailable":
+            write_buffer(out, host_error("auth_not_found: no auth available", 503))
+            return 1
         if auth == AUTH_A:
             if model in ("gpt-quota", "gpt-stream-quota"):
                 msg = json.dumps({"error": {
@@ -157,6 +171,7 @@ def host_call(ctx, method, req, n, out):
         write_buffer(out, envelope({}))
         return 0
     if name == "host.stream.close":
+        closed_details[payload["stream_id"]] = payload.get("error_detail")
         closed[payload["stream_id"]] = payload.get("error", "")
         write_buffer(out, envelope({}))
         return 0
@@ -191,7 +206,7 @@ def make_rule(model):
     }
 
 models = ["gpt-quota", "gpt-auth-unavailable", "gpt-no-provider",
-          "gpt-claimed-429", "gpt-unclaimed-upstream", "gpt-stream-quota"]
+          "gpt-claimed-429", "gpt-unclaimed-upstream", "gpt-stream-quota", "gpt-all-unavailable", "gpt-diagnose"]
 
 with tempfile.TemporaryDirectory() as directory:
     state_file = os.path.join(directory, "state.json")
@@ -213,7 +228,7 @@ with tempfile.TemporaryDirectory() as directory:
     invoke("plugin.register", {"config_yaml": base64.b64encode(config_yaml.encode()).decode(),
                                "schema_version": 5})
 
-    def execute(model, stream=False):
+    def execute(model, stream=False, expect_error=False):
         body = json.dumps({"model": model, "input": "test", "stream": stream}).encode()
         args = {
             "Model": model, "SourceFormat": "openai-response",
@@ -229,12 +244,16 @@ with tempfile.TemporaryDirectory() as directory:
             while args["stream_id"] not in closed and time.time() < deadline:
                 time.sleep(0.01)
             assert args["stream_id"] in closed, "stream never finished"
+            if expect_error:
+                return closed_details[args["stream_id"]]
             assert closed[args["stream_id"]] == "", closed
         else:
             result = invoke("executor.execute", args)
             assert json.loads(base64.b64decode(result["Payload"]))["ok"] is True, result
 
     for model in models:
+        if model in ("gpt-all-unavailable", "gpt-diagnose"):
+            continue
         if model == "gpt-unclaimed-upstream":
             try:
                 execute(model)
@@ -247,12 +266,62 @@ with tempfile.TemporaryDirectory() as directory:
         execute(model, stream=(model == "gpt-stream-quota"))
         assert attempts[model] == [AUTH_A, AUTH_B], (model, attempts[model])
 
+    # Two CPA selection failures exhaust the chain. Subsequent requests
+    # during both circuits' cooldown must not invoke an upstream again.
+    model = "gpt-all-unavailable"
+    for n in range(2):
+        try:
+            execute(model)
+        except RuntimeError as err:
+            detail = err.args[0][2]["error"]
+            assert detail["http_status"] == 503 and detail["code"] == "request_scoped", detail
+            if n == 0:
+                assert "retry_after_seconds" not in detail, detail
+            else:
+                assert 0 < detail["retry_after_seconds"] <= 30, detail
+        else:
+            raise AssertionError("expected unavailable error")
+        assert attempts[model] == [AUTH_A, AUTH_B], attempts[model]
+    stream_detail = execute(model, stream=True, expect_error=True)
+    assert stream_detail["http_status"] == 503 and stream_detail["code"] == "request_scoped", stream_detail
+    assert 0 < stream_detail["retry_after_seconds"] <= 30, stream_detail
+    assert attempts[model] == [AUTH_A, AUTH_B], attempts[model]
+
+    # Diagnostics use exactly matched runtime identities, not a similarly
+    # named provider or the enabled switch. Older hosts stay unknown.
+    def diagnose():
+        response = invoke("management.handle", {
+            "Method": "GET", "Path": "/v0/resource/plugins/key-chain-router/api",
+            "Query": {"action": ["diagnose"], "fingerprint": [FINGERPRINT], "model": ["gpt-diagnose"]},
+            "Headers": {}, "Body": ""
+        })
+        return json.loads(base64.b64decode(response["Body"]))["ranked_candidates"]
+    unknown = diagnose()
+    assert all(not c["cpa_model_known"] for c in unknown), unknown
+    diagnostic_mode = True
+    diagnostic = diagnose()
+    assert len(diagnostic) == 2 and all(not c["selectable"] and not c["effective"] for c in diagnostic), diagnostic
+    a,b = diagnostic
+    assert a["cpa_disabled"] and a["cpa_model_registered"], a
+    assert b["cpa_model_known"] and not b["cpa_model_registered"], b
+    assert a["cpa_unavailable_reasons"] and b["cpa_unavailable_reasons"], diagnostic
+    assert "gpt-diagnose" not in attempts, attempts
+    diagnostic_mode = False
+
     snapshot = invoke("management.handle", {
         "Method": "GET", "Path": "/v0/resource/plugins/key-chain-router/api",
         "Query": {"action": ["snapshot"]}, "Headers": {}, "Body": ""
     })
     events = json.loads(base64.b64decode(snapshot["Body"]))["recent_events"]
+    unavailable_events = [e for e in events if e.get("model") == "gpt-all-unavailable"]
+    assert len(unavailable_events) == 3, unavailable_events
+    zero_attempts = [e for e in unavailable_events if not e.get("attempts")]
+    assert len(zero_attempts) == 2 and all(e["status"] == 503 and len(e["terminal_skip_reasons"]) == 2 for e in zero_attempts), zero_attempts
+    assert any(e.get("stream") for e in zero_attempts), zero_attempts
+    assert all(not e.get("selection_reasons") for e in zero_attempts), zero_attempts
     for model in models:
+        if model in ("gpt-all-unavailable", "gpt-diagnose"):
+            continue
         matching = [e for e in events if e.get("model") == model]
         assert matching, (model, events)
         ev = matching[0]

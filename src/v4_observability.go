@@ -50,6 +50,7 @@ func observeV4(ev RoutingEvent, callbackID string) {
 			"duration_ms":       ev.DurationMs,
 			"reason":            ev.Reason,
 			"selection_reasons": ev.SelectionReasons,
+			"terminal_skip_reasons": ev.TerminalSkipReasons,
 		}
 		_, _ = callHost("host.log", map[string]any{"host_callback_id": callbackID, "level": o.LogLevel, "message": "kcr routing decision", "fields": fields})
 	}
@@ -378,6 +379,7 @@ func newSQLiteSinkV4(path string, cfg ObservabilityConfig) (*sqliteSink, error) 
 		decision TEXT,
 		reason TEXT,
 		selection_reasons TEXT,
+		terminal_skip_reasons TEXT,
 		policy_name TEXT,
 		key_fingerprint TEXT,
 		key_hint TEXT,
@@ -420,6 +422,10 @@ func newSQLiteSinkV4(path string, cfg ObservabilityConfig) (*sqliteSink, error) 
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate routing_events.selection_reasons: %w", err)
 	}
+	if err = ensureRoutingEventColumnV4(db, "terminal_skip_reasons", "TEXT"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate routing_events.terminal_skip_reasons: %w", err)
+	}
 	if err = ensureRoutingEventColumnV4(db, "error", "TEXT"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate routing_events.error: %w", err)
@@ -447,7 +453,7 @@ func ensureRoutingEventColumnV4(db *sql.DB, column, decl string) error {
 		return errors.New("sqlite db is nil")
 	}
 	switch column {
-	case "selection_reasons", "error":
+	case "selection_reasons", "terminal_skip_reasons", "error":
 	default:
 		return fmt.Errorf("unsupported routing_events column %q", column)
 	}
@@ -542,9 +548,10 @@ func (s *sqliteSink) insert(ev RoutingEvent) error {
 	}()
 
 	reasonsJSON, _ := json.Marshal(ev.SelectionReasons)
+	terminalJSON, _ := json.Marshal(ev.TerminalSkipReasons)
 	_, err = tx.Exec(
-		`INSERT OR REPLACE INTO routing_events(trace_id,at,decision,reason,selection_reasons,policy_name,key_fingerprint,key_hint,rule_id,rule_name,strategy,model,stream,final_resource,provider,auth_index,status,duration_ms,success,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		ev.TraceID, ev.At, ev.Decision, ev.Reason, string(reasonsJSON), ev.PolicyName, ev.KeyFingerprint, ev.KeyHint, ev.RuleID, ev.RuleName, ev.Strategy, ev.Model, boolIntV4(ev.Stream), ev.Final, ev.Provider, ev.AuthIndex, ev.Status, ev.DurationMs, boolIntV4(ev.Success), ev.Error,
+		`INSERT OR REPLACE INTO routing_events(trace_id,at,decision,reason,selection_reasons,terminal_skip_reasons,policy_name,key_fingerprint,key_hint,rule_id,rule_name,strategy,model,stream,final_resource,provider,auth_index,status,duration_ms,success,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		ev.TraceID, ev.At, ev.Decision, ev.Reason, string(reasonsJSON), string(terminalJSON), ev.PolicyName, ev.KeyFingerprint, ev.KeyHint, ev.RuleID, ev.RuleName, ev.Strategy, ev.Model, boolIntV4(ev.Stream), ev.Final, ev.Provider, ev.AuthIndex, ev.Status, ev.DurationMs, boolIntV4(ev.Success), ev.Error,
 	)
 	if err != nil {
 		return err

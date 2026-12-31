@@ -124,38 +124,44 @@ func candidateWouldBeSelectableV4(p *Policy, r *PolicyRule, c *PolicyCandidate, 
 	return state == healthHalfOpen
 }
 
-func acquireCandidateHealthWithReasonV4(p *Policy, r *PolicyRule, c *PolicyCandidate, now time.Time) (bool, bool, uint64, string) {
+type candidateSkipV4 struct {
+    Reason string
+    // Zero for skips with no known recovery deadline (e.g. probe in flight).
+    NextProbeAt time.Time
+}
+
+func acquireCandidateHealthWithReasonV4(p *Policy, r *PolicyRule, c *PolicyCandidate, now time.Time) (bool, bool, uint64, candidateSkipV4) {
 	key := candidateHealthKeyV4(p, r, c)
 	v4Runtime.Lock()
 	defer v4Runtime.Unlock()
 	generation := v4Runtime.generation
 	if key == "" {
-		return true, false, generation, ""
+		return true, false, generation, candidateSkipV4{}
 	}
 	if !candidateHealthConfigCurrentLockedV4(p, r, c) {
-		return true, false, generation, ""
+		return true, false, generation, candidateSkipV4{}
 	}
 	h := candidateHealthStateLockedV4(key)
 	if h.State == healthClosed {
-		return true, false, generation, ""
+		return true, false, generation, candidateSkipV4{}
 	}
 	name := strings.TrimSpace(c.Name)
 	if name == "" {
 		name = c.ID
 	}
 	if h.ProbeInFlight {
-		return false, false, generation, fmt.Sprintf("候选 %s 健康状态=%s，已有恢复探测正在执行，跳过", name, h.State)
+		return false, false, generation, candidateSkipV4{Reason: fmt.Sprintf("候选 %s 健康状态=%s，已有恢复探测正在执行，跳过", name, h.State)}
 	}
 	if h.State == healthOpen && !h.NextProbeAt.IsZero() && now.Before(h.NextProbeAt) {
 		retryMs := h.NextProbeAt.Sub(now).Milliseconds()
 		if retryMs < 0 {
 			retryMs = 0
 		}
-		return false, false, generation, fmt.Sprintf("候选 %s 健康状态=OPEN，约 %dms 后允许恢复探测，跳过", name, retryMs)
+		return false, false, generation, candidateSkipV4{Reason: fmt.Sprintf("候选 %s 健康状态=OPEN（上次状态 %d），约 %dms 后允许恢复探测，跳过", name, h.LastStatus, retryMs), NextProbeAt: h.NextProbeAt}
 	}
 	h.State = healthHalfOpen
 	h.ProbeInFlight = true
-	return true, true, generation, ""
+	return true, true, generation, candidateSkipV4{}
 }
 
 func acquireCandidateHealthV4(p *Policy, r *PolicyRule, c *PolicyCandidate, now time.Time) (bool, bool) {
@@ -180,7 +186,7 @@ func candidateMatchesFailoverActionV4(c *PolicyCandidate, action string, current
 	}
 }
 
-func chooseHealthyCandidateV4(p *Policy, r *PolicyRule, ranked []*PolicyCandidate, attempted map[string]bool, action string, currentPriority int, acquire bool, healthSkips *[]string) (*PolicyCandidate, bool) {
+func chooseHealthyCandidateV4(p *Policy, r *PolicyRule, ranked []*PolicyCandidate, attempted map[string]bool, action string, currentPriority int, acquire bool, healthSkips *[]candidateSkipV4) (*PolicyCandidate, bool) {
 	phases := 1
 	if action == failSamePriorityFirst {
 		phases = 2
@@ -200,7 +206,7 @@ func chooseHealthyCandidateV4(p *Policy, r *PolicyRule, ranked []*PolicyCandidat
 					acquired.runtimeGeneration = generation
 					return &acquired, probe
 				}
-				if healthSkips != nil && skipReason != "" {
+				if healthSkips != nil && skipReason.Reason != "" {
 					*healthSkips = append(*healthSkips, skipReason)
 				}
 			} else if candidateWouldBeSelectableV4(p, r, c, now) {
@@ -216,7 +222,12 @@ func nextHealthyCandidateV4(p *Policy, r *PolicyRule, ranked []*PolicyCandidate,
 }
 
 func nextHealthyCandidateWithSkipsV4(p *Policy, r *PolicyRule, ranked []*PolicyCandidate, attempted map[string]bool, action string, currentPriority int) (*PolicyCandidate, bool, []string) {
-	skips := []string{}
+	c, probe, skips := nextHealthyCandidateWithDetailsV4(p, r, ranked, attempted, action, currentPriority)
+	return c, probe, skipReasonStringsV4(skips)
+}
+
+func nextHealthyCandidateWithDetailsV4(p *Policy, r *PolicyRule, ranked []*PolicyCandidate, attempted map[string]bool, action string, currentPriority int) (*PolicyCandidate, bool, []candidateSkipV4) {
+	var skips []candidateSkipV4
 	c, probe := chooseHealthyCandidateV4(p, r, ranked, attempted, action, currentPriority, true, &skips)
 	return c, probe, skips
 }
